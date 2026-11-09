@@ -1423,10 +1423,10 @@
         <button class="nav-item" onclick="switchTab('produccion-dashboard')" id="nav-produccion-dashboard">
           <span class="nav-icon">🏭</span> Producción
         </button>
-        <button class="nav-item" onclick="switchTab('rentabilidad-margenes')" id="nav-rentabilidad-margenes">
+        <button class="nav-item" onclick="switchTab('rentabilidad-margenes')" id="nav-rentabilidad-margenes" style="display: none !important;">
           <span class="nav-icon">💰</span> Rentabilidad y Márgenes
         </button>
-        <button class="nav-item" onclick="switchTab('cobros-riesgo')" id="nav-cobros-riesgo">
+        <button class="nav-item" onclick="switchTab('cobros-riesgo')" id="nav-cobros-riesgo" style="display: none !important;">
           <span class="nav-icon">🏦</span> Cobros y Riesgo
         </button>
         <button class="nav-item" onclick="switchTab('stock')" id="nav-stock">
@@ -2096,7 +2096,7 @@
     document.addEventListener("DOMContentLoaded", () => {
       // Cargar pestaña persistida o por defecto
       const savedTab = localStorage.getItem("selectedTab");
-      const validTabs = ["resumen-ejecutivo", "resumen-diario", "previsiones-cierre", "calendario-entregas", "alertas-auditoria", "cartera-comparativas", "produccion-dashboard", "rentabilidad-margenes", "cobros-riesgo", "stock", "importar-datos"];
+      const validTabs = ["resumen-ejecutivo", "resumen-diario", "previsiones-cierre", "calendario-entregas", "alertas-auditoria", "cartera-comparativas", "produccion-dashboard", "stock", "importar-datos"];
       if (savedTab && validTabs.includes(savedTab) && document.getElementById(savedTab)) {
         switchTab(savedTab);
       } else {
