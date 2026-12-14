@@ -43,9 +43,32 @@ if logo_txt_path.exists():
         CODIAGRO_LOGO_B64 = 'https://www.codiagro.com/wp-content/uploads/2020/08/logo.png'
 else:
     CODIAGRO_LOGO_B64 = 'https://www.codiagro.com/wp-content/uploads/2020/08/logo.png'
-SUPABASE_URL = os.environ.get('SUPABASE_URL', 'https://uupvjjoobghqojoqnrvy.supabase.co')
-SUPABASE_KEY = os.environ.get('SUPABASE_KEY', 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InV1cHZqam9vYmdocW9qb3FucnZ5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc3Mzk1NzUsImV4cCI6MjEwMzMxNTU3NX0.z4Dg0FMoHovcKtPbJt2p8JXRVdiqlcEKINtfVaFfuEs')
-SUPABASE_ENABLED = os.environ.get('SUPABASE_ENABLED', '1').strip().lower() in {'true', 'on', 'yes', '1'}
+def _load_local_env_file() -> None:
+    env_path = BASE_DIR / '.env'
+    if not env_path.exists():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding='utf-8').splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            k, v = line.split('=', 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k:
+                os.environ.setdefault(k, v)
+    except Exception:
+        pass
+
+_load_local_env_file()
+
+SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://uupvjjoobghqojoqnrvy.supabase.co').strip()
+SUPABASE_KEY = (
+    os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
+    or os.environ.get('SUPABASE_KEY')
+    or 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InV1cHZqam9vYmdocW9qb3FucnZ5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc3Mzk1NzUsImV4cCI6MjEwMzMxNTU3NX0.z4Dg0FMoHovcKtPbJt2p8JXRVdiqlcEKINtfVaFfuEs'
+).strip()
+SUPABASE_ENABLED = (os.environ.get('SUPABASE_ENABLED') or '1').strip().lower() in {'true', 'on', 'yes', '1'}
 LOCAL_DATA_DIR = BASE_DIR / 'data'
 try:
     LOCAL_DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -66,7 +89,8 @@ def supabase_request(path: str, method: str='GET', data: list | dict | None=None
         url += '?' + urllib.parse.urlencode(query_params)
     req = urllib.request.Request(url, method=method)
     req.add_header('apikey', SUPABASE_KEY)
-    req.add_header('Authorization', f'Bearer {SUPABASE_KEY}')
+    if not SUPABASE_KEY.startswith(('sb_secret_', 'sb_publishable_')):
+        req.add_header('Authorization', f'Bearer {SUPABASE_KEY}')
     req.add_header('Connection', 'close')
     if headers:
         for h_name, h_val in headers.items():
@@ -5974,6 +5998,30 @@ class Handler(BaseHTTPRequestHandler):
                 return
             else:
                 date_param = adjusted_date
+        if path == '/health':
+            key_kind = 'sb_secret' if SUPABASE_KEY.startswith('sb_secret_') else ('sb_publishable' if SUPABASE_KEY.startswith('sb_publishable_') else ('jwt' if SUPABASE_KEY.startswith('eyJ') else 'other'))
+            supa_ok = False
+            supa_err = None
+            try:
+                res = supabase_request('objetivos_mensuales', query_params={'select': 'id', 'limit': '1'})
+                supa_ok = isinstance(res, list)
+            except Exception as exc:
+                supa_err = str(exc)[:300]
+            payload = json.dumps({
+                'status': 'ok',
+                'timestamp': datetime.now(timezone.utc).isoformat(),
+                'using_service_role_env': bool(os.environ.get('SUPABASE_SERVICE_ROLE_KEY')),
+                'key_kind': key_kind,
+                'supabase_ok': supa_ok,
+                'supabase_error': supa_err,
+            }).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(payload)))
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if path == '/export-excel':
             try:
                 dfs = load_report_data(date_param)
