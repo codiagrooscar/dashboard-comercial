@@ -66,7 +66,7 @@ SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://uupvjjoobghqojoqnrvy.
 SUPABASE_KEY = (
     os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
     or os.environ.get('SUPABASE_KEY')
-    or 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InV1cHZqam9vYmdocW9qb3FucnZ5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc3Mzk1NzUsImV4cCI6MjEwMzMxNTU3NX0.z4Dg0FMoHovcKtPbJt2p8JXRVdiqlcEKINtfVaFfuEs'
+    or ''
 ).strip()
 SUPABASE_ENABLED = (os.environ.get('SUPABASE_ENABLED') or '1').strip().lower() in {'true', 'on', 'yes', '1'}
 LOCAL_DATA_DIR = BASE_DIR / 'data'
@@ -84,6 +84,8 @@ SSL_CONTEXT = make_ssl_context()
 def supabase_request(path: str, method: str='GET', data: list | dict | None=None, query_params: dict | None=None, headers: dict[str, str] | None=None) -> Any:
     if not SUPABASE_ENABLED:
         raise RuntimeError('Supabase está desactivado en modo local.')
+    if not SUPABASE_KEY:
+        raise RuntimeError('Falta SUPABASE_SERVICE_ROLE_KEY o SUPABASE_KEY en el entorno.')
     url = f'{SUPABASE_URL}/rest/v1/{path}'
     if query_params:
         url += '?' + urllib.parse.urlencode(query_params)
@@ -5962,6 +5964,12 @@ def filter_dfs_by_zona(dfs, zona):
             dfs[k] = dfs[k][dfs[k]['zona'] == zona]
 
 class Handler(BaseHTTPRequestHandler):
+    def end_headers(self) -> None:
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'SAMEORIGIN')
+        self.send_header('Referrer-Policy', 'strict-origin-when-cross-origin')
+        super().end_headers()
+
     def send_html(self, body: str) -> None:
         encoded = body.encode('utf-8')
         try:
