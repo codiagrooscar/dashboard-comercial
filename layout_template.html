@@ -2350,16 +2350,6 @@
           initExecBarCargables.setAttribute('data-exp', checkedExp);
         }
 
-        // Guardar estado en localStorage diferenciando por tipo, documento y fecha
-        let selections = {};
-        document.querySelectorAll('.order-chk').forEach(chk => {
-          const doc = chk.getAttribute('data-doc');
-          const tipo = (chk.getAttribute('data-tipo') || 'pedido').toLowerCase();
-          selections[`${tipo}:${doc}`] = chk.checked;
-        });
-        const currentReportDate = new URLSearchParams(window.location.search).get('date') || 'default';
-        localStorage.setItem('orderSelections_' + currentReportDate, JSON.stringify(selections));
-
         // Obtener valores base del DOM
         const summaryTable = document.getElementById('forecast-summary-table');
         if (!summaryTable) return;
@@ -2609,36 +2599,63 @@
         }
       }
 
-      // Escuchar cambios de selección
-      document.body.addEventListener('change', event => {
-        if (event.target && event.target.classList.contains('order-chk')) {
-          updateForecast();
-        }
-      });
+      window.updateForecast = updateForecast;
 
-      // Limpiar legacy global si existiese para evitar corrupción de datos entre fechas
-      localStorage.removeItem('orderSelections');
+      function getCurrentReportDate() {
+        const inputEl = document.getElementById('report-date-select');
+        const fromInput = inputEl ? (inputEl.value || '').trim() : '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(fromInput)) return fromInput;
+        const fromQuery = (new URLSearchParams(window.location.search).get('date') || '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(fromQuery)) return fromQuery;
+        return '';
+      }
 
-      // Restaurar selecciones desde localStorage al cargar para la fecha actual
-      const currentReportDate = new URLSearchParams(window.location.search).get('date') || 'default';
-      const savedSelections = localStorage.getItem('orderSelections_' + currentReportDate);
-      if (savedSelections) {
+      async function saveForecastSelection(chk) {
+        const doc = (chk.getAttribute('data-doc') || '').trim();
+        const tipo = (chk.getAttribute('data-tipo') || 'pedido').trim().toLowerCase();
+        const reportDate = getCurrentReportDate();
+        const reportMonth = /^\d{4}-\d{2}/.test(reportDate) ? reportDate.slice(0, 7) : '';
+        if (!doc) return;
         try {
-          const selections = JSON.parse(savedSelections);
-          document.querySelectorAll('.order-chk').forEach(chk => {
-            const doc = chk.getAttribute('data-doc');
-            const tipo = (chk.getAttribute('data-tipo') || 'pedido').toLowerCase();
-            const key = `${tipo}:${doc}`;
-            if (selections[key] !== undefined) {
-              chk.checked = selections[key];
-            }
+          const response = await fetch('/save-forecast-selection', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            keepalive: true,
+            body: JSON.stringify({
+              report_date: reportDate,
+              report_month: reportMonth,
+              documento: doc,
+              tipo_documento: tipo,
+              selected: !!chk.checked
+            })
           });
-        } catch (e) {
-          console.error("Error restoring checkbox selections:", e);
+          if (!response.ok) {
+            console.error('Error HTTP al guardar selección de previsión:', response.status);
+          }
+        } catch (err) {
+          console.error('Error al guardar selección de previsión:', err);
         }
       }
 
-      // Ejecutar actualización inicial por si hay elementos desmarcados al cargar
+      // Escuchar cambios de selección y persistir en servidor / Supabase
+      document.body.addEventListener('change', event => {
+        if (event.target && event.target.classList.contains('order-chk')) {
+          updateForecast();
+          saveForecastSelection(event.target);
+        }
+      });
+
+      // Limpiar claves antiguas de localStorage para que prevalezca siempre el estado compartido del servidor
+      try {
+        localStorage.removeItem('orderSelections');
+        Object.keys(localStorage).forEach(k => {
+          if (k.startsWith('orderSelections_')) {
+            localStorage.removeItem(k);
+          }
+        });
+      } catch (e) {}
+
+      // Ejecutar actualización inicial con los estados renderizados desde servidor / Supabase
       updateForecast();
 
       // Auto-disparar generación de PDF si se indica en la URL

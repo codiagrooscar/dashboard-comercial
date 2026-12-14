@@ -16,7 +16,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from excel_report import generate_excel_dashboard
@@ -58,7 +58,7 @@ def make_ssl_context() -> ssl.SSLContext:
         context.options |= ignore_eof
     return context
 SSL_CONTEXT = make_ssl_context()
-def supabase_request(path: str, method: str='GET', data: list | dict | None=None, query_params: dict | None=None) -> Any:
+def supabase_request(path: str, method: str='GET', data: list | dict | None=None, query_params: dict | None=None, headers: dict[str, str] | None=None) -> Any:
     if not SUPABASE_ENABLED:
         raise RuntimeError('Supabase está desactivado en modo local.')
     url = f'{SUPABASE_URL}/rest/v1/{path}'
@@ -68,6 +68,9 @@ def supabase_request(path: str, method: str='GET', data: list | dict | None=None
     req.add_header('apikey', SUPABASE_KEY)
     req.add_header('Authorization', f'Bearer {SUPABASE_KEY}')
     req.add_header('Connection', 'close')
+    if headers:
+        for h_name, h_val in headers.items():
+            req.add_header(h_name, h_val)
     if data is not None:
         body = json.dumps(data).encode('utf-8')
         req.add_header('Content-Type', 'application/json')
@@ -507,6 +510,107 @@ def load_data_from_supabase(report_date: str) -> dict[str, pd.DataFrame] | None:
         return
     else:
         return dfs
+
+
+def forecast_selections_local_path() -> Path:
+    return LOCAL_DATA_DIR / 'forecast_selections.json'
+
+
+def normalize_report_month(value: str | None) -> str:
+    raw = (value or '').strip()
+    if re.match(r'^\d{4}-\d{2}', raw):
+        return raw[:7]
+    return get_default_report_date()[:7]
+
+
+def _read_all_local_forecast_selections() -> dict[str, dict[str, bool]]:
+    path = forecast_selections_local_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(data, dict):
+            return data
+    except Exception as exc:
+        print(f'Error leyendo forecast_selections local: {exc}')
+    return {}
+
+
+def _write_all_local_forecast_selections(data: dict[str, dict[str, bool]]) -> None:
+    try:
+        LOCAL_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        forecast_selections_local_path().write_text(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding='utf-8'
+        )
+    except Exception as exc:
+        print(f'Error guardando forecast_selections local: {exc}')
+
+
+def load_forecast_selections(report_month: str) -> dict[str, bool]:
+    month_key = normalize_report_month(report_month)
+    local_all = _read_all_local_forecast_selections()
+    local_month = local_all.get(month_key, {})
+    selections: dict[str, bool] = {
+        str(k): bool(v)
+        for k, v in local_month.items()
+    } if isinstance(local_month, dict) else {}
+
+    if SUPABASE_ENABLED:
+        try:
+            records = supabase_request_all(
+                'forecast_selections',
+                query_params={
+                    'report_month': f'eq.{month_key}',
+                    'select': 'tipo_documento,documento,selected'
+                }
+            )
+            supa_selections: dict[str, bool] = {}
+            for row in records:
+                tipo = str(row.get('tipo_documento') or 'pedido').strip().lower()
+                doc = str(row.get('documento') or '').strip()
+                if doc and row.get('selected') is not None:
+                    supa_selections[f'{tipo}:{doc}'] = bool(row['selected'])
+            local_all[month_key] = supa_selections
+            _write_all_local_forecast_selections(local_all)
+            return supa_selections
+        except Exception as exc:
+            print(f'Error cargando forecast_selections de Supabase: {exc}')
+
+    return selections
+
+
+def save_forecast_selection(report_month: str, tipo_documento: str, documento: str, selected: bool) -> None:
+    month_key = normalize_report_month(report_month)
+    tipo_clean = (tipo_documento or 'pedido').strip().lower()
+    doc_clean = (documento or '').strip()
+    if not doc_clean:
+        raise ValueError('Falta documento')
+
+    key = f'{tipo_clean}:{doc_clean}'
+    local_all = _read_all_local_forecast_selections()
+    month_map = local_all.get(month_key)
+    if not isinstance(month_map, dict):
+        month_map = {}
+    month_map[key] = bool(selected)
+    local_all[month_key] = month_map
+    _write_all_local_forecast_selections(local_all)
+
+    if SUPABASE_ENABLED:
+        payload = [{
+            'report_month': month_key,
+            'tipo_documento': tipo_clean,
+            'documento': doc_clean,
+            'selected': bool(selected),
+            'updated_at': datetime.now(timezone.utc).isoformat()
+        }]
+        supabase_request(
+            'forecast_selections',
+            method='POST',
+            data=payload,
+            query_params={'on_conflict': 'report_month,tipo_documento,documento'},
+            headers={'Prefer': 'resolution=merge-duplicates,return=minimal'}
+        )
 def get_default_report_date() -> str:
     now = datetime.now()
     weekday = now.weekday()
@@ -2676,6 +2780,7 @@ def build_report_from_data(dfs: dict[str, pd.DataFrame], current: pd.Timestamp) 
     dfs = cleaned_dfs
 
     month_str = current.strftime('%Y-%m')
+    forecast_selections = load_forecast_selections(month_str)
     comments_dict = {}
     if 'document_comments' in dfs and not dfs['document_comments'].empty:
         df_comm = dfs['document_comments'].copy()
@@ -3122,6 +3227,7 @@ def build_report_from_data(dfs: dict[str, pd.DataFrame], current: pd.Timestamp) 
             "conversion": ratio
         },
         "comments": comments_dict,
+        "forecast_selections": forecast_selections,
         "forecast": {
             "budget": month_budget,
             "facturado": {
@@ -3377,7 +3483,8 @@ def render_trend_chart(trend: dict[str, list[dict[str, Any]]]) -> str:
         }});
         </script>
         """
-def render_forecast_details(forecast: dict[str, Any], comments: dict) -> str:
+def render_forecast_details(forecast: dict[str, Any], comments: dict, forecast_selections: dict[str, bool] | None = None) -> str:
+    selections = forecast_selections or {}
     delivery_rows = [[render_doc_with_note(r['documento'], comments, tipo='albaran'), fmt_date(r['fecha']), r['razon_social'], money(r['importe'])] for r in forecast.get('top_albaranes', [])]
     delivery_table = f"<table>{table_row(['Albarán', 'Fecha', 'Cliente', 'Importe pendiente'], True)}{''.join((table_row(row) for row in delivery_rows))}</table>" if delivery_rows else '<p class=\'note\'>No hay albaranes pendientes de facturar localizados.</p>'
     
@@ -3393,7 +3500,9 @@ def render_forecast_details(forecast: dict[str, Any], comments: dict) -> str:
         importe_str = money(importe)
         
         is_next_month = r.get('siguiente_mes', False)
-        checked_str = 'checked' if not is_next_month else ''
+        sel_key = f"pedido:{str(doc).strip()}"
+        is_checked = selections.get(sel_key, not is_next_month)
+        checked_str = 'checked' if is_checked else ''
         
         articles_html = ""
         art_list = r.get('articulos_list', [])
@@ -3440,7 +3549,11 @@ def render_forecast_details(forecast: dict[str, Any], comments: dict) -> str:
         badge_motivo = f'<span class="badge warning" style="font-size:11px;">{html.escape(base_fecha)}</span>'
         
         zona_clean = 'nacional' if 'nac' in r.get("zona", "").lower() else 'exportacion'
-        checkbox_html = f'<input type="checkbox" class="order-chk" data-doc="{html.escape(doc)}" data-tipo="{tipo.lower()}" data-importe="{importe}" data-zona="{zona_clean}">'
+        tipo_clean = tipo.strip().lower()
+        sel_key = f"{tipo_clean}:{str(doc).strip()}"
+        is_checked = selections.get(sel_key, False)
+        checked_str = 'checked' if is_checked else ''
+        checkbox_html = f'<input type="checkbox" class="order-chk" data-doc="{html.escape(doc)}" data-tipo="{tipo_clean}" data-importe="{importe}" data-zona="{zona_clean}" {checked_str}>'
         
         no_contempladas_tr_list.append(
             f'<tr>'
@@ -5433,7 +5546,7 @@ def render_report(report: dict[str, Any] | None=None, error: str | None=None, se
                     </div>
                 </div>
             </div>
-            {render_forecast_details(forecast, report.get("comments", {}))}
+            {render_forecast_details(forecast, report.get("comments", {}), report.get("forecast_selections", {}))}
             <p class="note">Los pedidos cargables se valoran por ImporteBrutoPendiente. Las ofertas aprobadas se muestran aparte y no se suman para evitar duplicidad.</p>
           </section>
           <section class="panel">
@@ -6129,6 +6242,35 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(json.dumps({'success': True}).encode('utf-8'))
                 except Exception as e:
                     print(f"Error deleting comment: {e}")
+                    self.send_response(500)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({'success': False, 'error': str(e)}).encode('utf-8'))
+                return
+            if path == '/save-forecast-selection':
+                try:
+                    content_length = int(self.headers.get('Content-Length', 0))
+                    post_data = self.rfile.read(content_length).decode('utf-8')
+                    data = json.loads(post_data) if post_data else {}
+                    documento = str(data.get('documento') or '').strip()
+                    tipo_documento = str(data.get('tipo_documento') or data.get('tipo') or 'pedido').strip().lower()
+                    report_month = normalize_report_month(data.get('report_month') or data.get('report_date'))
+                    if 'selected' not in data:
+                        raise ValueError("Falta el estado 'selected'")
+                    selected = bool(data.get('selected'))
+                    save_forecast_selection(report_month, tipo_documento, documento, selected)
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        'success': True,
+                        'report_month': report_month,
+                        'tipo_documento': tipo_documento,
+                        'documento': documento,
+                        'selected': selected
+                    }).encode('utf-8'))
+                except Exception as e:
+                    print(f"Error saving forecast selection: {e}")
                     self.send_response(500)
                     self.send_header('Content-Type', 'application/json')
                     self.end_headers()
